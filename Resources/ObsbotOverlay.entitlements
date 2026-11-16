@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Hardened runtime blocks the camera unless this is present: without it
+	     AVCaptureDevice.requestAccess returns false at once and no prompt is shown. -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<!-- IOKit USB control transfers to the camera. -->
+	<key>com.apple.security.device.usb</key>
+	<true/>
+</dict>
+</plist>
