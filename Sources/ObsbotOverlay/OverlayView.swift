@@ -339,16 +339,24 @@ struct OverlayView: View {
             Spacer(minLength: 0)
             JoystickView(model: model, disabled: !model.cam.connected || model.cam.userAsleep)
             Spacer(minLength: 0)
-            TimelineView(.periodic(from: .now, by: 0.1)) { ctx in
-                let (text, color) = message(at: ctx.date)
-                Text(text)
-                    .font(.system(size: 11.5, weight: color == .secondary ? .regular : .medium))
-                    .foregroundStyle(color)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(4)
-                    .frame(width: 150, alignment: .trailing)
+            // The periodic timeline only runs for the countdown on a visible panel: the hosting
+            // view lives on while the panel is hidden, and a timeline would keep rendering.
+            if case .paused = model.cam.nudge, model.interactive {
+                TimelineView(.periodic(from: .now, by: 0.1)) { ctx in messageText(at: ctx.date) }
+            } else {
+                messageText(at: Date())
             }
         }
+    }
+
+    private func messageText(at now: Date) -> some View {
+        let (text, color) = message(at: now)
+        return Text(text)
+            .font(.system(size: 11.5, weight: color == .secondary ? .regular : .medium))
+            .foregroundStyle(color)
+            .multilineTextAlignment(.trailing)
+            .lineLimit(4)
+            .frame(width: 150, alignment: .trailing)
     }
 
     private func message(at now: Date) -> (String, Color) {

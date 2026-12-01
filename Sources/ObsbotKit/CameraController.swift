@@ -145,6 +145,7 @@ public final class CameraController {
     private var addedIter: io_iterator_t = 0
     private var removedIter: io_iterator_t = 0
     private var timer: DispatchSourceTimer?
+    private var timerInterval: TimeInterval?   // what the poll timer is armed at; nil = idle
 
     private var state = CameraState()
     private var lastPublished: CameraState?
@@ -227,17 +228,18 @@ public final class CameraController {
     public func start() {
         queue.async { [self] in
             Log.write("controller start; remembered tracking=\(prefs.tracking) zoom=\(prefs.zoom)")
-            startMonitoring()
+            // Created idle; rearmPoll() arms it at the interval actually needed.
             let t = DispatchSource.makeTimerSource(queue: queue)
-            t.schedule(deadline: .now(), repeating: .milliseconds(100))
+            t.schedule(deadline: .distantFuture, repeating: .never)
             t.setEventHandler { [weak self] in self?.tick() }
             t.resume()
             timer = t
+            startMonitoring()
         }
     }
 
     /// Poll fast while the overlay is visible.
-    public func setFastPolling(_ on: Bool) { queue.async { self.fastPollingRequested = on } }
+    public func setFastPolling(_ on: Bool) { queue.async { self.fastPollingRequested = on; self.rearmPoll() } }
 
     // MARK: user commands (thread-safe)
 
@@ -744,19 +746,40 @@ public final class CameraController {
         restoreNotBefore = Date().addingTimeInterval(delay)
         restoreDeadline = nil
         Log.write("restore scheduled (\(reason)); wants tracking=\(prefs.tracking) zoom=\(prefs.zoom)")
+        rearmPoll()
+    }
+
+    /// The poll interval the current state needs; nil = no polling at all. A pending restore
+    /// only polls fast once it can run (camera awake); while asleep the slow poll sees the
+    /// wake, and the restore then runs.
+    private var pollInterval: TimeInterval? {
+        if device == nil { return pendingService != 0 ? 1 : nil }   // retry a failed open once a second
+        let fast = fastPollingRequested || state.moving || state.waking || state.nudge != .none
+            || (restorePending && state.awake && !state.userAsleep)
+        return fast ? tuning.fastPoll : tuning.slowPoll
+    }
+
+    /// Re-arm the poll timer when the needed interval changes. Called wherever the inputs of
+    /// `pollInterval` change (publish() covers most of them).
+    private func rearmPoll() {
+        guard let t = timer else { return }
+        let interval = pollInterval
+        guard interval != timerInterval else { return }
+        timerInterval = interval
+        guard let interval else { t.schedule(deadline: .distantFuture, repeating: .never); return }
+        let wait = max(0, lastPoll.addingTimeInterval(interval).timeIntervalSinceNow)
+        let leeway: DispatchTimeInterval = interval >= 1 ? .milliseconds(Int(interval * 250)) : .milliseconds(10)
+        t.schedule(deadline: .now() + wait, repeating: interval, leeway: leeway)
     }
 
     private func tick() {
-        let now = Date()
-        let fast = fastPollingRequested || state.moving || state.waking || restorePending || state.nudge != .none
-        let interval = fast ? tuning.fastPoll : tuning.slowPoll
         if device == nil {
-            if pendingService != 0 && now.timeIntervalSince(lastOpenAttempt) >= 1 { lastOpenAttempt = now; tryOpenPending() }
-            return
+            tryOpenPending()
+        } else {
+            lastPoll = Date()
+            poll()
         }
-        guard now.timeIntervalSince(lastPoll) >= interval else { return }
-        lastPoll = now
-        poll()
+        rearmPoll()
     }
 
     private func poll() {
@@ -765,12 +788,15 @@ public final class CameraController {
         let s: Obsbot.Status
         do {
             s = try dev.status()
-            let z = try dev.zoom()
-            let pt = try dev.panTilt()
+            // Asleep with the overlay hidden: the status is all that matters until it wakes.
+            if s.awake || fastPollingRequested || wakeRequestedAt != nil {
+                let z = try dev.zoom()
+                let pt = try dev.panTilt()
+                state.zoom = z; state.pan = pt.pan; state.tilt = pt.tilt
+                if let fa = try? dev.focusAuto() { state.focusAuto = fa }
+                if let f = try? dev.focus(), Date().timeIntervalSince(lastFocusRequest) > 1 { state.focus = f }
+            }
             consecutiveErrors = 0
-            state.zoom = z; state.pan = pt.pan; state.tilt = pt.tilt
-            if let fa = try? dev.focusAuto() { state.focusAuto = fa }
-            if let f = try? dev.focus(), Date().timeIntervalSince(lastFocusRequest) > 1 { state.focus = f }
         } catch {
             consecutiveErrors += 1
             if consecutiveErrors == 1 || consecutiveErrors % 20 == 0 { Log.write("poll error #\(consecutiveErrors): \(error)") }
@@ -958,6 +984,7 @@ public final class CameraController {
     }
 
     private func publish() {
+        rearmPoll()
         guard state != lastPublished else { return }
         lastPublished = state
         let s = state
@@ -993,11 +1020,11 @@ public final class CameraController {
             pendingIsInitial = initial
             tryOpenPending()
         }
+        rearmPoll()
     }
 
     private var pendingIsInitial = false
     private var openAttempts = 0
-    private var lastOpenAttempt = Date.distantPast
 
     private func tryOpenPending() {
         guard pendingService != 0 else { return }
@@ -1041,5 +1068,6 @@ public final class CameraController {
                 publish()
             }
         }
+        rearmPoll()
     }
 }

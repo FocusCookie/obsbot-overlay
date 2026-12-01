@@ -268,8 +268,9 @@ final class OverlayModel: ObservableObject {
 
     /// Joystick deflection in the user's frame (x right, y up), magnitude <= 1.
     /// True only while the panel is on screen; late mouse events after closing are ignored,
-    /// so a drag that outlives the panel can never restart the gimbal.
-    var interactive = false
+    /// so a drag that outlives the panel can never restart the gimbal. Published so the
+    /// view runs its countdown timeline only while the panel is shown.
+    @Published var interactive = false
 
     func joystick(x: Double, y: Double) {
         guard interactive, cam.connected else { return }
